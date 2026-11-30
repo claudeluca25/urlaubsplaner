@@ -34,4 +34,5 @@ jobs:
         run: |
           gh release delete aktuell --yes --cleanup-tag || true
           gh release create aktuell urlaubsplaner.apk --title "Urlaubsplaner (aktuell)" \
-            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Debug-APK zum Testen." --target "$GITHUB_SHA"
+            --notes "Version 0.1.${GITHUB_RUN_NUMBER}, gebaut aus ${GITHUB_SHA::7}.
+          versionCode=${GITHUB_RUN_NUMBER}" --target "$GITHUB_SHA"

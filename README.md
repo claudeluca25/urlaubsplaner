@@ -71,6 +71,16 @@ zwei Wochen um Pfingsten/Fronleichnam (8 Tage → 16 frei), Allerheiligen-Brück
 Nicht berücksichtigt: Feiertage einzelner Gemeinden (Mariä Himmelfahrt in Teilen Bayerns, Augsburger Friedensfest),
 Schulferien, halbe Urlaubstage, Schichtpläne mit wechselnden Arbeitstagen.
 
+## Updates
+
+Bei jedem Push auf `main` baut GitHub eine neue APK und legt sie im Release
+[aktuell](https://github.com/claudeluca25/urlaubsplaner/releases/tag/aktuell) ab. Die App fragt beim Start dort nach
+und bietet neuere Versionen zum Installieren an (manuell: **Mehr → Nach Updates suchen**). Beim ersten Update fragt
+Android einmal, ob der Urlaubsplaner Apps installieren darf.
+
+Alle APKs werden mit demselben Testschlüssel (`app/debug.keystore`) signiert, sonst würde Android Updates ablehnen.
+Die Versionsnummer ist die Build-Nummer auf GitHub.
+
 ## Bauen
 
 - **Android Studio** (empfohlen): Ordner öffnen, Android Studio legt `local.properties` an, dann „Run“.

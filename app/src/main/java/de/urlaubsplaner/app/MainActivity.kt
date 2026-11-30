@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ import de.urlaubsplaner.core.Planner
 import de.urlaubsplaner.core.UrlaubsBlock
 import de.urlaubsplaner.core.Zeitraum
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
@@ -126,6 +129,52 @@ fun App(eingang: Uri?, eingangErledigt: () -> Unit) {
         }
     }
 
+    // Update-Suche: beim Start still, auf Knopfdruck mit Rückmeldung.
+    var neuesUpdate by remember { mutableStateOf<Updater.Update?>(null) }
+    val scope = rememberCoroutineScope()
+    fun sucheUpdate(still: Boolean) {
+        scope.launch {
+            val ergebnis = runCatching { Updater.suche(context) }
+            ergebnis.getOrNull()?.let { neuesUpdate = it }
+            if (!still && ergebnis.getOrNull() == null) {
+                val msg = ergebnis.exceptionOrNull()?.let { "Update-Suche fehlgeschlagen: ${it.message}" }
+                    ?: "Du hast die neueste Version."
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    LaunchedEffect(Unit) { sucheUpdate(still = true) }
+
+    val u = neuesUpdate
+    if (u != null) {
+        AlertDialog(
+            onDismissRequest = { neuesUpdate = null },
+            title = { Text("Update verfügbar") },
+            text = { Text("Version 0.1.${u.versionCode} ist da. Jetzt herunterladen und installieren?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    neuesUpdate = null
+                    if (!Updater.darfInstallieren(context)) {
+                        Toast.makeText(
+                            context,
+                            "Bitte \"Apps aus dieser Quelle zulassen\" einschalten und dann erneut nach Updates suchen.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        Updater.oeffneInstallErlaubnis(context)
+                    } else {
+                        Toast.makeText(context, "Update wird geladen …", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            runCatching { Updater.ladeUndInstalliere(context, u) }.onFailure {
+                                Toast.makeText(context, "Update fehlgeschlagen: ${it.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }) { Text("Installieren") }
+            },
+            dismissButton = { TextButton(onClick = { neuesUpdate = null }) { Text("Später") } },
+        )
+    }
+
     LaunchedEffect(settings) {
         plan = null
         plan = withContext(Dispatchers.Default) { Planner.plan(settings.toPlannerInput()) }
@@ -144,7 +193,7 @@ fun App(eingang: Uri?, eingangErledigt: () -> Unit) {
                 0 -> PlanScreen(plan)
                 1 -> DiensteScreen(settings, ::update)
                 2 -> WuenscheScreen(settings, ::update)
-                else -> SettingsScreen(settings, ::update)
+                else -> SettingsScreen(settings, ::update) { sucheUpdate(still = false) }
             }
         }
     }
@@ -308,7 +357,8 @@ fun WuenscheScreen(s: AppSettings, onChange: (AppSettings) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(s: AppSettings, onChange: (AppSettings) -> Unit) {
+fun SettingsScreen(s: AppSettings, onChange: (AppSettings) -> Unit, onUpdateSuchen: () -> Unit) {
+    val context = LocalContext.current
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -367,6 +417,11 @@ fun SettingsScreen(s: AppSettings, onChange: (AppSettings) -> Unit) {
                 "(z. B. Mariä Himmelfahrt in Teilen Bayerns, Augsburger Friedensfest).",
             style = MaterialTheme.typography.bodySmall,
         )
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Version ${Updater.installierterName(context)}", Modifier.weight(1f))
+            OutlinedButton(onClick = onUpdateSuchen) { Text("Nach Updates suchen") }
+        }
         Spacer(Modifier.width(1.dp))
     }
 }
