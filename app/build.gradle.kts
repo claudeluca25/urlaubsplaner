@@ -12,8 +12,22 @@ android {
         applicationId = "de.urlaubsplaner.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        // Auf GitHub zählt jeder Build hoch, damit Android neue APKs als Update erkennt.
+        val buildNummer = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = buildNummer
+        versionName = "0.1.$buildNummer"
+    }
+
+    // Fester Testschlüssel im Repo: Jede gebaute APK hat dieselbe Signatur,
+    // sonst lehnt Android ein Update über die installierte Version ab.
+    // Bewusst nur ein Debug-Schlüssel (Passwort "android"), kein Release-Schlüssel.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
