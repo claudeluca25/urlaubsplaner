@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,7 +20,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Tests und Debug-APK
         run: ./gradlew :core:test :app:assembleDebug
+      - name: APK umbenennen
+        run: cp app/build/outputs/apk/debug/app-debug.apk urlaubsplaner.apk
       - uses: actions/upload-artifact@v4
         with:
           name: urlaubsplaner-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: urlaubsplaner.apk
+      # Neueste APK als Release "aktuell", damit sie sich auf dem Handy direkt herunterladen lässt.
+      - name: Release aktualisieren
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete aktuell --yes --cleanup-tag || true
+          gh release create aktuell urlaubsplaner.apk --title "Urlaubsplaner (aktuell)" \
+            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Debug-APK zum Testen." --target "$GITHUB_SHA"
