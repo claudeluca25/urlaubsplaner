@@ -72,12 +72,31 @@ fun rememberMitKalenderrecht(): (() -> Unit) -> Unit {
 /** Liest eine ICS-Datei und übernimmt die Termine als Dienste. Gibt eine Meldung zurück. */
 fun importiereIcs(context: Context, uri: Uri, s: AppSettings, onChange: (AppSettings) -> Unit): String {
     return try {
-        val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            ?: return "Datei konnte nicht gelesen werden."
+        val text = when (uri.scheme?.lowercase()) {
+            // webcal-Links sind normale https-Adressen. Laden im Hintergrund-Thread, weil Netzwerk.
+            "webcal", "http", "https" -> ladeText(uri.toString().replaceFirst(Regex("^webcal", RegexOption.IGNORE_CASE), "https"))
+            else -> context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        } ?: return "Datei konnte nicht gelesen werden."
         importiereIcsText(text, s, onChange)
     } catch (e: Exception) {
         "Fehler beim Lesen: ${e.message}"
     }
+}
+
+private fun ladeText(url: String): String? {
+    var text: String? = null
+    val t = Thread {
+        text = runCatching {
+            (java.net.URL(url).openConnection() as java.net.HttpURLConnection).run {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                try { inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } } finally { disconnect() }
+            }
+        }.getOrNull()
+    }
+    t.start()
+    t.join(45_000)
+    return text
 }
 
 fun importiereIcsText(text: String, s: AppSettings, onChange: (AppSettings) -> Unit): String {

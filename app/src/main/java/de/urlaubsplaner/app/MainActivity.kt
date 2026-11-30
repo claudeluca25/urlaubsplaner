@@ -3,6 +3,7 @@ package de.urlaubsplaner.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.CalendarContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -62,6 +63,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import de.urlaubsplaner.core.Bundesland
+import de.urlaubsplaner.core.Dienste
+import de.urlaubsplaner.core.Termin
 import de.urlaubsplaner.core.IcsExport
 import de.urlaubsplaner.core.Plan
 import de.urlaubsplaner.core.Planner
@@ -72,18 +75,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.TextStyle
 import java.util.Locale
 
+/** Was von außen an die App geschickt wurde. */
+sealed interface Eingang {
+    /** ICS-Datei über "Öffnen mit" oder "Teilen", oder ein webcal-Link. */
+    data class Datei(val uri: Uri) : Eingang
+
+    /** Einzelner Termin, z. B. wenn die drkserver-App "In Kalender eintragen" auslöst. */
+    data class EinzelTermin(val termin: Termin) : Eingang
+}
+
 class MainActivity : ComponentActivity() {
-    /** ICS-Datei, die über "Öffnen mit" oder "Teilen" an die App geschickt wurde. */
-    private val eingang = mutableStateOf<Uri?>(null)
+    private val eingang = mutableStateOf<Eingang?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) eingang.value = icsAus(intent)
+        if (savedInstanceState == null) eingang.value = eingangAus(intent)
         setContent {
             MaterialTheme {
                 App(eingang.value) { eingang.value = null }
@@ -93,13 +105,40 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        eingang.value = icsAus(intent)
+        eingang.value = eingangAus(intent)
     }
 
-    private fun icsAus(intent: Intent?): Uri? = when (intent?.action) {
-        Intent.ACTION_VIEW -> intent.data
+    private fun eingangAus(intent: Intent?): Eingang? = when (intent?.action) {
+        Intent.ACTION_VIEW -> intent.data?.let { Eingang.Datei(it) }
         Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            ?.let { Eingang.Datei(it) }
+        Intent.ACTION_INSERT, Intent.ACTION_EDIT -> terminAusKalenderIntent(intent)?.let { Eingang.EinzelTermin(it) }
         else -> null
+    }
+
+    /**
+     * Apps wie drkserver tragen Termine mit einem Kalender-Intent ein
+     * (Titel, Beginn, Ende als Extras). Die App bietet sich dafür als Ziel an.
+     */
+    private fun terminAusKalenderIntent(intent: Intent): Termin? {
+        val beginnMs = intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L)
+        if (beginnMs < 0) return null
+        val endeMs = intent.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, beginnMs + 3_600_000L)
+        val ganztags = intent.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false)
+        val zone = if (ganztags) ZoneOffset.UTC else ZoneId.systemDefault()
+        val beginn = Instant.ofEpochMilli(beginnMs).atZone(zone).toLocalDateTime()
+        var ende = Instant.ofEpochMilli(endeMs).atZone(zone).toLocalDateTime()
+        if (ganztags && ende.toLocalDate() == beginn.toLocalDate()) ende = beginn.toLocalDate().plusDays(1).atStartOfDay()
+        val titel = intent.getStringExtra(CalendarContract.Events.TITLE).orEmpty().ifBlank { "Dienst" }
+        return Termin(
+            uid = "intent-$beginnMs-${titel.hashCode()}",
+            titel = titel,
+            beginn = beginn,
+            ende = if (ende.isBefore(beginn)) beginn else ende,
+            ganztags = ganztags,
+            ort = intent.getStringExtra(CalendarContract.Events.EVENT_LOCATION).orEmpty(),
+            beschreibung = intent.getStringExtra(CalendarContract.Events.DESCRIPTION).orEmpty(),
+        )
     }
 }
 
@@ -110,7 +149,7 @@ private fun fmt(z: Zeitraum) =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun App(eingang: Uri?, eingangErledigt: () -> Unit) {
+fun App(eingang: Eingang?, eingangErledigt: () -> Unit) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(SettingsStore.load(context)) }
     var tab by remember { mutableIntStateOf(0) }
@@ -123,7 +162,14 @@ fun App(eingang: Uri?, eingangErledigt: () -> Unit) {
 
     LaunchedEffect(eingang) {
         if (eingang != null) {
-            Toast.makeText(context, importiereIcs(context, eingang, settings, ::update), Toast.LENGTH_LONG).show()
+            val msg = when (eingang) {
+                is Eingang.Datei -> importiereIcs(context, eingang.uri, settings, ::update)
+                is Eingang.EinzelTermin -> {
+                    update(settings.copy(dienste = Dienste.zusammenfuehren(settings.dienste, listOf(eingang.termin))))
+                    "Dienst \"${eingang.termin.titel}\" übernommen."
+                }
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             tab = 1
             eingangErledigt()
         }
