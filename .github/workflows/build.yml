@@ -13,7 +13,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      # Das Android SDK ist auf den GitHub-Runnern vorinstalliert (ANDROID_HOME ist gesetzt).
       - uses: gradle/actions/setup-gradle@v4
       - name: Tests und Debug-APK
         run: ./gradlew :core:test :app:assembleDebug
