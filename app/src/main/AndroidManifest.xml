@@ -47,6 +47,14 @@
                 <data android:mimeType="vnd.android.cursor.item/event" />
                 <data android:mimeType="vnd.android.cursor.dir/event" />
             </intent-filter>
+            <!-- Gleiches mit ausdrücklicher Kalender-Adresse (content://com.android.calendar/events). -->
+            <intent-filter>
+                <action android:name="android.intent.action.INSERT" />
+                <action android:name="android.intent.action.EDIT" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="com.android.calendar" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
