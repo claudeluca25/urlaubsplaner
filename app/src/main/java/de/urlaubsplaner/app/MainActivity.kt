@@ -261,7 +261,7 @@ fun PlanScreen(plan: Plan?) {
     fun schreibeKalender() {
         val n = runCatching { CalendarExport.writeToDeviceCalendar(context, plan) }
         val msg = n.fold(
-            { "$it Termine im Kalender \"Urlaubsplaner\" gespeichert. In TimeTree unter Andere Kalender einblenden." },
+            { it.text("Urlaubsplaner") + " In TimeTree unter Andere Kalender einblenden." },
             { "Fehler: ${it.message}" },
         )
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()

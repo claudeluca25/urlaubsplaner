@@ -67,16 +67,110 @@ object CalendarExport {
 
     private fun utcMillis(d: LocalDate) = d.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
-    /** Schreibt den Plan in den Gerätekalender "Urlaubsplaner". Gibt die Anzahl Termine zurück. */
-    fun writeToDeviceCalendar(context: Context, plan: Plan): Int {
-        val cr = context.contentResolver
-        val calId = findOrCreateCalendar(context, CAL_URLAUB, Color.rgb(0x2E, 0x7D, 0x32))
-        leeren(context, calId)
+    /** Ergebnis eines Exports in einen Gerätekalender. */
+    data class SyncErgebnis(val neu: Int, val geaendert: Int, val unveraendert: Int, val entfernt: Int) {
+        fun text(kalender: String) = buildString {
+            append("Kalender \"$kalender\": ")
+            append(
+                listOfNotNull(
+                    "$neu neu".takeIf { neu > 0 },
+                    "$geaendert geändert".takeIf { geaendert > 0 },
+                    "$entfernt entfernt".takeIf { entfernt > 0 },
+                    "$unveraendert schon vorhanden".takeIf { unveraendert > 0 },
+                ).ifEmpty { listOf("nichts zu tun") }.joinToString(),
+            )
+            append(".")
+        }
+    }
 
-        var count = 0
+    /**
+     * Gleicht einen eigenen Gerätekalender mit [soll] ab, statt ihn neu zu schreiben.
+     * Jeder Termin trägt eine feste Kennung (UID). Schon exportierte, unveränderte Termine bleiben
+     * unangetastet und werden nicht erneut geschickt. Geänderte werden an Ort und Stelle aktualisiert,
+     * nicht mehr vorhandene gelöscht.
+     */
+    private fun abgleichen(context: Context, calId: Long, soll: Map<String, ContentValues>): SyncErgebnis {
+        val cr = context.contentResolver
+        val vergleich = listOf(
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.DESCRIPTION,
+        )
+        data class Vorhanden(val id: Long, val uid: String?, val werte: Map<String, String?>)
+
+        val vorhanden = mutableListOf<Vorhanden>()
+        cr.query(
+            CalendarContract.Events.CONTENT_URI,
+            arrayOf(CalendarContract.Events._ID, CalendarContract.Events.UID_2445) + vergleich,
+            "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
+            arrayOf(calId.toString()),
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                vorhanden += Vorhanden(
+                    id = c.getLong(0),
+                    uid = c.getString(1),
+                    werte = vergleich.withIndex().associate { (i, name) -> name to c.getString(i + 2) },
+                )
+            }
+        }
+
+        val nachUid = vorhanden.filter { it.uid != null }.associateBy { it.uid!! }.toMutableMap()
+        // Termine aus älteren App-Versionen haben noch keine UID: über Titel und Beginn zuordnen.
+        val ohneUid = vorhanden.filter { it.uid == null }.toMutableList()
+        val behalten = mutableSetOf<Long>()
+        var neu = 0
+        var geaendert = 0
+        var gleich = 0
+
+        for ((uid, werte) in soll) {
+            val treffer = nachUid.remove(uid) ?: ohneUid.firstOrNull {
+                it.werte[CalendarContract.Events.TITLE] == werte.getAsString(CalendarContract.Events.TITLE) &&
+                    it.werte[CalendarContract.Events.DTSTART] == werte.getAsString(CalendarContract.Events.DTSTART)
+            }?.also { ohneUid.remove(it) }
+
+            if (treffer == null) {
+                val v = ContentValues(werte).apply {
+                    put(CalendarContract.Events.CALENDAR_ID, calId)
+                    put(CalendarContract.Events.UID_2445, uid)
+                }
+                if (cr.insert(CalendarContract.Events.CONTENT_URI, v) != null) neu++
+                continue
+            }
+            behalten += treffer.id
+            val anders = treffer.uid == null || vergleich.any { name ->
+                werte.containsKey(name) && (werte.getAsString(name) ?: "") != (treffer.werte[name] ?: "")
+            }
+            if (anders) {
+                val v = ContentValues(werte).apply { put(CalendarContract.Events.UID_2445, uid) }
+                cr.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, treffer.id), v, null, null)
+                geaendert++
+            } else {
+                gleich++
+            }
+        }
+
+        var entfernt = 0
+        for (alt in vorhanden) {
+            if (alt.id in behalten) continue
+            entfernt += cr.delete(
+                ContentUris.withAppendedId(asSyncAdapter(CalendarContract.Events.CONTENT_URI), alt.id),
+                null,
+                null,
+            )
+        }
+        return SyncErgebnis(neu, geaendert, gleich, entfernt)
+    }
+
+    /** Schreibt den Plan in den Gerätekalender "Urlaubsplaner", ohne schon exportierte Termine neu anzulegen. */
+    fun writeToDeviceCalendar(context: Context, plan: Plan): SyncErgebnis {
+        val calId = findOrCreateCalendar(context, CAL_URLAUB, Color.rgb(0x2E, 0x7D, 0x32))
+        val soll = LinkedHashMap<String, ContentValues>()
         for (b in plan.bloecke) {
-            val values = ContentValues().apply {
-                put(CalendarContract.Events.CALENDAR_ID, calId)
+            soll["urlaub-${b.urlaub.start}-${b.urlaub.end}@urlaubsplaner"] = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, if (b.fest) "Urlaub (fest)" else "Urlaub")
                 put(
                     CalendarContract.Events.DESCRIPTION,
@@ -89,17 +183,8 @@ object CalendarExport {
                 put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
                 put(CalendarContract.Events.AVAILABILITY, CalendarContract.Events.AVAILABILITY_BUSY)
             }
-            if (cr.insert(CalendarContract.Events.CONTENT_URI, values) != null) count++
         }
-        return count
-    }
-
-    private fun leeren(context: Context, calId: Long) {
-        context.contentResolver.delete(
-            asSyncAdapter(CalendarContract.Events.CONTENT_URI),
-            "${CalendarContract.Events.CALENDAR_ID} = ?",
-            arrayOf(calId.toString()),
-        )
+        return abgleichen(context, calId, soll)
     }
 
     private fun millis(t: LocalDateTime, ganztags: Boolean): Long =
@@ -109,15 +194,13 @@ object CalendarExport {
     /**
      * Schreibt die importierten Dienste in einen eigenen Gerätekalender "DRK-Dienste".
      * In TimeTree erscheint er als eigener Kalender mit eigener Farbe, das ersetzt das Kategorisieren von Hand.
+     * Schon exportierte Dienste werden nicht erneut angelegt.
      */
-    fun writeDienste(context: Context, dienste: List<Termin>): Int {
-        val cr = context.contentResolver
+    fun writeDienste(context: Context, dienste: List<Termin>): SyncErgebnis {
         val calId = findOrCreateCalendar(context, CAL_DIENSTE, Color.rgb(0xC6, 0x28, 0x28))
-        leeren(context, calId)
-        var count = 0
+        val soll = LinkedHashMap<String, ContentValues>()
         for (d in dienste) {
-            val values = ContentValues().apply {
-                put(CalendarContract.Events.CALENDAR_ID, calId)
+            soll[d.uid] = ContentValues().apply {
                 put(CalendarContract.Events.TITLE, d.titel)
                 put(CalendarContract.Events.EVENT_LOCATION, d.ort)
                 put(CalendarContract.Events.DESCRIPTION, d.beschreibung)
@@ -126,9 +209,8 @@ object CalendarExport {
                 put(CalendarContract.Events.ALL_DAY, if (d.ganztags) 1 else 0)
                 put(CalendarContract.Events.EVENT_TIMEZONE, if (d.ganztags) "UTC" else ZoneId.systemDefault().id)
             }
-            if (cr.insert(CalendarContract.Events.CONTENT_URI, values) != null) count++
         }
-        return count
+        return abgleichen(context, calId, soll)
     }
 
     data class GeraeteKalender(val id: Long, val name: String, val konto: String)

@@ -168,7 +168,7 @@ fun DiensteScreen(s: AppSettings, onChange: (AppSettings) -> Unit) {
                     mitRecht {
                         val n = runCatching { CalendarExport.writeDienste(context, s.dienste) }
                         val msg = n.fold(
-                            { "$it Dienste im Kalender \"${CalendarExport.CAL_DIENSTE}\" gespeichert. In TimeTree unter Andere Kalender einblenden." },
+                            { it.text(CalendarExport.CAL_DIENSTE) + " In TimeTree unter Andere Kalender einblenden." },
                             { "Fehler: ${it.message}" },
                         )
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
